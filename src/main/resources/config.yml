@@ -1,19 +1,31 @@
 # Geminigram configuration file
+# https://github.com/mr-nv/Geminigram
+
+####
+# OpenRouter API key
+# Optional, needed only if you are going to use models from openrouter.ai
+####
+openrouterKey: ""
 
 ####
 # Telegram bots
 # You can set multiple commands like this:
 #   commandAsk: [ "/ask", "/askbot" ]
+#
+# defaultChance sets the default chance of the bot reacting to something in a chat
 ####
 telegram:
   debug: false
   reactToImages: true
   reactToVideos: false
   reactToAudio: false
+  reactToReplies: true
+  defaultChance: 100
   bots:
     - apiKey: ""
       commandAsk: [ "/ask" ]
       commandInstructions: [ "/instructions" ]
+      commandChance: [ "/chance" ]
 
 ####
 # Simple antispam system, works on chats (not users)
@@ -29,58 +41,86 @@ antispam:
   audio: 16000
 
 ####
-# Models to use
-# Geminigram will pick the model to use randomly
+# History
+# If "reactToReplies" in "telegram" is enabled, the bot can remember
+# previous messages in order to not lose context when someone replies to its messages
 #
-# Available models are:
+# Lifetime is specified in minutes
+# We need to keep messages manually because Telegram does not allow bots
+# to fetch the message history
+####
+history:
+  enabled: true
+  maxMessages: 30
+  lifetime: 480
+
+####
+# Models to use
+# Geminigram will pick which model to use randomly
+#
+# The available model list is fetched at runtime, but here is a list of some of them:
 #   - "gemini-2.5-pro"
 #   - "gemini-2.5-flash"
 #   - "gemini-2.5-flash-lite"
-#   - "gemini-2.0-flash"
-#   - "gemini-2.0-flash-lite"
+#   - "gemini-3-flash-preview"
+#   - "gemini-3.1-flash-lite"
+#   - "gemini-3.1-pro-preview"
+#   - "gemini-3.5-flash"
+#   - "gemini-3.5-flash-lite"
+#   - "gemini-3.6-flash"
+#   - "gemini-3.7-flash"
+#   - "gemini-3.8-flash"
+#   - "gemma-4-26b-a4b-it"
+#   - "gemma-4-31b-it"
 #
 # Thinking states are: true/false/random
-# Thinking budget can be set to "auto" to let Gemini decide
+# Thinking budget (pre Gemini 3 only) can be set to "auto" to let Gemini decide
+# Thinking levels (Gemini 3 and Gemma 4 onwards) could be: minimal/low/medium/high/random
+#
+# You can also use models from OpenRouter (assuming you have set your OpenRouter API key)
+# Type "open:<modelname>" like "open:qwen/qwen3-coder"
 ####
 gemini:
   apiKey: ""
   images:
+    webSearch: false
     thinking:
       enabled: random
       budget: 300
+      level: random
     models:
-      - "gemini-2.5-pro"
-      - "gemini-2.5-flash"
       - "gemini-2.5-flash-lite"
-      - "gemini-2.0-flash"
-      - "gemini-2.0-flash-lite"
+#      - "open:qwen/qwen3-vl-30b-a3b-instruct"
+#      - "open:deepseek/deepseek-v4-flash-vision-exp"
+#      - "open:xiaomi/mimo-v2.6-flash"
   videos:
+    webSearch: false
     thinking:
-      enabled: random
-      budget: 300
+      enabled: true
+      budget: auto
+      level: highest
     models:
-      - "gemini-2.5-pro"
-#      - "gemini-2.5-flash"
-#      - "gemini-2.5-flash-lite"
-#      - "gemini-2.0-flash"
-#      - "gemini-2.0-flash-lite"
+      - "gemini-2.5-flash-lite"
+      - "gemini-3.1-flash-lite"
+      - "gemini-3.5-flash"
   audio:
+    webSearch: false
     thinking:
       enabled: true
       budget: 600
+      level: random
     models:
-      - "gemini-2.5-pro"
-#      - "gemini-2.5-flash"
-#      - "gemini-2.5-flash-lite"
-#      - "gemini-2.0-flash"
-#      - "gemini-2.0-flash-lite"
+      - "gemini-3.1-flash-lite"
+      - "gemini-2.5-flash"
+      - "gemini-2.5-flash-lite"
   text:
+    webSearch: true
     thinking:
       enabled: random
       budget: 600
+      level: random
     models:
-      - "gemini-2.5-pro"
-      - "gemini-2.5-flash"
       - "gemini-2.5-flash-lite"
-#      - "gemini-2.0-flash"
-#      - "gemini-2.0-flash-lite"
+#      - "open:qwen/qwen3-coder"
+#      - "open:xiaomi/mimo-v2.5-pro"
+#      - "open:deepseek/deepseek-v4.1-flash"

@@ -8,14 +8,14 @@ import org.apache.logging.log4j.Logger;
 
 public class Main
 {
-    private static final String PROGRAM = "Geminigram";
+    public static final String PROGRAM = "Geminigram";
 
     public static final Logger LOGGER = LogManager.getLogger( PROGRAM );
     public static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
 
     public static boolean SHUTDOWN = false;
 
-    public static void main( String[] args ) throws Exception
+    public static void main( String[] args )
     {
         LOGGER.info( PROGRAM + " starting" );
 

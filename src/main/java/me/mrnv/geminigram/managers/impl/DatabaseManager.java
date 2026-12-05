@@ -1,5 +1,7 @@
 package me.mrnv.geminigram.managers.impl;
 
+import me.mrnv.geminigram.Main;
+import me.mrnv.geminigram.managers.Managers;
 import org.sqlite.SQLiteConfig;
 import org.sqlite.SQLiteOpenMode;
 
@@ -34,6 +36,19 @@ public class DatabaseManager
                 statement.execute( "CREATE TABLE IF NOT EXISTS instructions (chat LONG, bot LONG, data BLOB, PRIMARY KEY (chat, bot))" );
                 statement.execute( "PRAGMA journal_mode = WAL;" );
             }
+
+            if( !columnExists( "chance" ) )
+            {
+                Main.LOGGER.info( "Adding new 'chance' column to the database" );
+
+                long chance = Math.clamp( Managers.CONFIG.getLong( "telegram.defaultChance" ), 0, 100 );
+
+                try( Statement statement = connection.createStatement() )
+                {
+                    statement.execute(
+                            "ALTER TABLE instructions ADD COLUMN chance INTEGER DEFAULT %d;".formatted( chance ) );
+                }
+            }
         }
         catch( Throwable e )
         {
@@ -41,22 +56,33 @@ public class DatabaseManager
         }
     }
 
-    public void put( long bot, long chat, byte[] value ) throws SQLException
+    public void putInstructions( long bot, long chat, byte[] value ) throws SQLException
     {
         synchronized( connection )
         {
-            try( PreparedStatement statement = connection.prepareStatement(
-                    "INSERT OR REPLACE INTO instructions (chat, bot, data) VALUES (?, ?, ?)" ) )
+            try( PreparedStatement update = connection.prepareStatement(
+                    "UPDATE instructions SET data = ? WHERE chat = ? AND bot = ?" ) )
             {
-                statement.setLong( 1, chat );
-                statement.setLong( 2, bot );
-                statement.setBytes( 3, value );
-                statement.executeUpdate();
+                update.setBytes( 1, value );
+                update.setLong( 2, chat );
+                update.setLong( 3, bot );
+
+                if( update.executeUpdate() == 0 )
+                {
+                    try( PreparedStatement insert = connection.prepareStatement(
+                            "INSERT OR REPLACE INTO instructions (chat, bot, data) VALUES (?, ?, ?)" ) )
+                    {
+                        insert.setLong( 1, chat );
+                        insert.setLong( 2, bot );
+                        insert.setBytes( 3, value );
+                        insert.executeUpdate();
+                    }
+                }
             }
         }
     }
 
-    public byte[] get( long bot, long chat )
+    public byte[] getInstructions( long bot, long chat )
     {
         try
         {
@@ -80,22 +106,85 @@ public class DatabaseManager
         return null;
     }
 
-    public void remove( long bot, long chat )
+    public void remove( long bot, long chat, boolean full )
+    {
+        try
+        {
+            synchronized( connection )
+            {
+                if( full )
+                {
+                    try( PreparedStatement statement = connection.prepareStatement(
+                            "DELETE FROM instructions WHERE chat = ? AND bot = ?" ) )
+                    {
+                        statement.setLong( 1, chat );
+                        statement.setLong( 2, bot );
+                        statement.executeUpdate();
+                    }
+                }
+                else
+                {
+                    try( PreparedStatement statement = connection.prepareStatement(
+                            "INSERT OR REPLACE INTO instructions (chat, bot, data) VALUES (?, ?, null)" ) )
+                    {
+                        statement.setLong( 1, chat );
+                        statement.setLong( 2, bot );
+                        statement.executeUpdate();
+                    }
+                }
+            }
+        }
+        catch( Throwable ignored ) {}
+    }
+
+    public void setChance( long bot, long chat, int chance ) throws SQLException
+    {
+        synchronized( connection )
+        {
+            try( PreparedStatement update = connection.prepareStatement(
+                    "UPDATE instructions SET chance = ? WHERE chat = ? AND bot = ?" ) )
+            {
+                update.setInt( 1, chance );
+                update.setLong( 2, chat );
+                update.setLong( 3, bot );
+
+                if( update.executeUpdate() == 0 )
+                {
+                    try( PreparedStatement insert = connection.prepareStatement(
+                            "INSERT OR REPLACE INTO instructions (chat, bot, chance) VALUES (?, ?, ?)" ) )
+                    {
+                        insert.setLong( 1, chat );
+                        insert.setLong( 2, bot );
+                        insert.setInt( 3, chance );
+                        insert.executeUpdate();
+                    }
+                }
+            }
+        }
+    }
+
+    public int getChance( long bot, long chat )
     {
         try
         {
             synchronized( connection )
             {
                 try( PreparedStatement statement = connection.prepareStatement(
-                        "DELETE FROM instructions WHERE chat = ? AND bot = ?" ) )
+                        "SELECT chance FROM instructions WHERE chat = ? AND bot = ?" ) )
                 {
                     statement.setLong( 1, chat );
                     statement.setLong( 2, bot );
-                    statement.executeUpdate();
+                    try( ResultSet set = statement.executeQuery() )
+                    {
+                        if( set.next() )
+                            return set.getInt( "chance" );
+                    }
                 }
             }
         }
         catch( Throwable ignored ) {}
+
+        return Math.clamp( Managers.CONFIG.getLong( "telegram.defaultChance" ), 0, 100 );
     }
 
     public void shutdown()
@@ -108,6 +197,28 @@ public class DatabaseManager
                     connection.close();
             }
             catch( Throwable ignored ) {}
+        }
+    }
+
+    private boolean columnExists( String name ) throws SQLException
+    {
+        synchronized( connection )
+        {
+            try( PreparedStatement statement = connection.prepareStatement(
+                    "PRAGMA table_info(instructions)" ) )
+            {
+                try( ResultSet set = statement.executeQuery() )
+                {
+                    while( set.next() )
+                    {
+                        String column = set.getString( "name" );
+                        if( name.equals( column ) )
+                            return true;
+                    }
+                }
+            }
+
+            return false;
         }
     }
 }

@@ -6,18 +6,16 @@ import com.google.genai.types.*;
 import com.pengrad.telegrambot.TelegramBot;
 import com.pengrad.telegrambot.model.Message;
 import com.pengrad.telegrambot.response.GetMeResponse;
-import kotlin.Pair;
 import me.mrnv.geminigram.Main;
-import me.mrnv.geminigram.common.AttachmentType;
-import me.mrnv.geminigram.common.LLM;
-import me.mrnv.geminigram.common.LLMRates;
-import me.mrnv.geminigram.common.SpamType;
+import me.mrnv.geminigram.common.*;
 import me.mrnv.geminigram.managers.Managers;
+import me.mrnv.geminigram.util.OpenRouterAPI;
 import me.mrnv.geminigram.util.Utils;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -43,7 +41,50 @@ public class GeminiManager extends Thread
     private final String videobudget = Managers.CONFIG.getString( "gemini.videos.thinking.budget" );
     private final String audiobudget = Managers.CONFIG.getString( "gemini.audio.thinking.budget" );
 
+    private final String textlevel = Managers.CONFIG.getString( "gemini.text.thinking.level" );
+    private final String imagelevel = Managers.CONFIG.getString( "gemini.images.thinking.level" );
+    private final String videolevel = Managers.CONFIG.getString( "gemini.videos.thinking.level" );
+    private final String audiolevel = Managers.CONFIG.getString( "gemini.audio.thinking.level" );
+
+    private final boolean textsearch = Managers.CONFIG.getBool( "gemini.text.webSearch" );
+    private final boolean imagesearch = Managers.CONFIG.getBool( "gemini.images.webSearch" );
+    private final boolean videosearch = Managers.CONFIG.getBool( "gemini.videos.webSearch" );
+    private final boolean audiosearch = Managers.CONFIG.getBool( "gemini.audio.webSearch" );
+
     private final BlockingQueue< Runnable > queue = new LinkedBlockingQueue<>();
+
+    public GeminiManager()
+    {
+        try
+        {
+            for( Model model : getClient().models.list( null ) )
+            {
+                if( model.name().isEmpty() ) continue;
+
+                String name = model.name().get();
+                boolean canthink = model.thinking().isPresent();
+
+                int slash = name.indexOf( '/' );
+                if( slash != -1 )
+                    name = name.substring( slash + 1 );
+
+                try
+                {
+                    LLM.valueOf( name );
+                }
+                catch( Throwable ignored )
+                {
+                    // model not found, add it at runtime
+                    // unfortunately this API does not return the limits
+                    LLM.addRuntimeLLM( new LLM( name, 100000, 100000, canthink, 0 ) );
+                }
+            }
+        }
+        catch( Throwable e )
+        {
+            throw new RuntimeException( "GeminiManager initialization failed. Is your Gemini API key valid?", e );
+        }
+    }
 
     @Override
     public void run()
@@ -63,42 +104,84 @@ public class GeminiManager extends Thread
 
                 task.run();
             }
-            catch( Throwable ignored ) {}
+            catch( Throwable ignored ) { ignored.printStackTrace(); }
         }
     }
 
     public void reply( TelegramBot bot, GetMeResponse me, Message message, String text,
-                       byte[] instructions, @Nullable Pair< AttachmentType, byte[] > attachment )
+                       byte[] instructions, @Nullable Attachment attachment )
     {
         queue.add( () -> internal( bot, me, message, text, instructions, attachment, null ) );
     }
 
     private void internal( TelegramBot bot, GetMeResponse me, Message message, String text,
-                          byte[] instructions, @Nullable Pair< AttachmentType, byte[] > attachment, @Nullable LLMRates ratelimiter )
+                           byte[] instructions, @Nullable Attachment attachment,
+                           @Nullable LLMRates ratelimiter )
     {
-        String[] models;
-        SpamType spamtype;
+        String[] models = null;
+        SpamType spamtype = null;
 
-        if( attachment == null )
+        String user = Managers.TELEGRAM.getUserName( message );
+        List< HistoryEntry > history = Managers.HISTORY.get( message );
+
+        if( message.replyToMessage() != null )
         {
-            models = textmodels;
-            spamtype = SpamType.TEXT;
+            Message replied = message.replyToMessage();
+            if( history.stream().noneMatch( entry -> entry.messageId() == replied.messageId() ) )
+            {
+                Attachment repliedattach = Managers.TELEGRAM.getAttachment( bot, replied );
+                if( repliedattach != null )
+                {
+                    models = switch( repliedattach.type() )
+                    {
+                        case IMAGE -> imagemodels;
+                        case VIDEO -> videomodels;
+                        case AUDIO -> audiomodels;
+                    };
+
+                    spamtype = switch( repliedattach.type() )
+                    {
+                        case IMAGE -> SpamType.IMAGES;
+                        case VIDEO -> SpamType.VIDEOS;
+                        case AUDIO -> SpamType.AUDIO;
+                    };
+                }
+
+                String replieduser = Managers.TELEGRAM.getUserName( replied );
+                boolean frombot = replied.from().id().equals( me.user().id() );
+
+                history.add( new HistoryEntry( -1, -1,
+                        replieduser, replied.text(), repliedattach, -1,
+                        frombot
+                ) );
+
+                Managers.HISTORY.add( replied, replieduser, replied.text(), -1, frombot );
+            }
         }
-        else
-        {
-            models = switch( attachment.component1() )
-            {
-                case IMAGE -> imagemodels;
-                case VIDEO -> videomodels;
-                case AUDIO -> audiomodels;
-            };
 
-            spamtype = switch( attachment.component1() )
+        if( models == null )
+        {
+            if( attachment == null )
             {
-                case IMAGE -> SpamType.IMAGES;
-                case VIDEO -> SpamType.VIDEOS;
-                case AUDIO -> SpamType.AUDIO;
-            };
+                models = textmodels;
+                spamtype = SpamType.TEXT;
+            }
+            else
+            {
+                models = switch( attachment.type() )
+                {
+                    case IMAGE -> imagemodels;
+                    case VIDEO -> videomodels;
+                    case AUDIO -> audiomodels;
+                };
+
+                spamtype = switch( attachment.type() )
+                {
+                    case IMAGE -> SpamType.IMAGES;
+                    case VIDEO -> SpamType.VIDEOS;
+                    case AUDIO -> SpamType.AUDIO;
+                };
+            }
         }
 
         boolean canretry = ratelimiter == null;
@@ -118,38 +201,77 @@ public class GeminiManager extends Thread
 
         LLM model = ratelimiter.getModel();
 
-        AttachmentType attach = attachment != null ? attachment.component1() : null;
-
-        boolean hasimage = attachment != null &&
-                attachment.component1() == AttachmentType.IMAGE;
-
-        boolean hasvideo = attachment != null &&
-                attachment.component1() == AttachmentType.VIDEO;
-
-        boolean hasaudio = attachment != null &&
-                attachment.component1() == AttachmentType.AUDIO;
+        AttachmentType attach = attachment != null ? attachment.type() : null;
 
         boolean think = model.isCanThink();
         if( think )
             think = shouldThink( attach );
 
         // force thinking
-        if( attachment == null && model == LLM.GEMINI_2_5_FLASH )
+        if( attachment == null && model.equals( LLM.GEMINI_2_5_FLASH ) )
             think = true;
         
         // cant disable thinking for Gemini 2.5 Pro
-        if( model == LLM.GEMINI_2_5_PRO )
+        if( model.equals( LLM.GEMINI_2_5_PRO ) )
             think = true;
 
         // disable thinking for text only prompts using Gemini 2.5 Flash Lite
-        if( attachment == null && model == LLM.GEMINI_2_5_FLASH_LITE )
+        if( attachment == null && model.equals( LLM.GEMINI_2_5_FLASH_LITE ) )
             think = false;
+
+        SpamType finalSpamtype = spamtype;
 
         try
         {
             // text prompts already send the typing action
-            if( attach != null )
+            if( attach != null || !canretry )
                 Managers.TELEGRAM.sendTyping( bot, message.chat() );
+
+            boolean websearch = shouldSearchWeb( attach );
+
+            if( model.getCode().startsWith( "open:" ) )
+            {
+                String openmodel = model.getCode().substring( 5 );
+
+                LLMRates finalRatelimiter1 = ratelimiter;
+                OpenRouterAPI.sendPrompt( instructions, openmodel, user, text, attachment, history, websearch )
+                        .thenAccept( ( response ) ->
+                        {
+                            if( response == null ) // fail
+                            {
+                                if( canretry )
+                                {
+                                    finalRatelimiter1.decreaseCount( 1 );
+                                    list.remove( finalRatelimiter1 );
+
+                                    if( !list.isEmpty() )
+                                    {
+                                        LLMRates random = list.get( ThreadLocalRandom.current().nextInt( list.size() ) );
+                                        queue.add( () -> internal( bot, me, message, text, instructions, attachment, random ) );
+                                    }
+                                }
+                                else if( attachment == null )
+                                    Managers.TELEGRAM.reply( bot, "Response generation failed after 2 attempts", message );
+                            }
+                            else
+                            {
+                                Managers.SPAM.forceUpdateTime( me.user().id(), message.chat().id(), finalSpamtype );
+
+                                String send = response;
+                                if( Managers.CONFIG.getBool( "telegram.debug" ) )
+                                {
+                                    send += "\n\n%s - %d - %d".formatted(
+                                            model.getCode(), list != null ? list.size() : -1,
+                                            history == null ? -1 : history.size()
+                                    );
+                                }
+
+                                Managers.TELEGRAM.reply( bot, send, message );
+                            }
+                        } );
+
+                return;
+            }
 
             ratelimiter.setTime( System.currentTimeMillis() );
             ratelimiter.increaseCount( 1 );
@@ -175,65 +297,113 @@ public class GeminiManager extends Thread
                         Part.fromText( new String( instructions, StandardCharsets.UTF_8 ) )
                 );
 
-                List< Part > parts = new ArrayList<>();
+                List< Part > parts = makeParts( user, text, attachment );
 
-                if( text != null )
-                    parts.add( Part.fromText( text ) );
+                ThinkingConfig.Builder thinking = ThinkingConfig.builder();
+                if( model.equals( LLM.GEMINI_2_5_FLASH ) || model.equals( LLM.GEMINI_2_5_FLASH_LITE ) ||
+                    model.equals( LLM.GEMINI_2_5_PRO ) )
+                {
+                    int budget = getThinkingBudget( think, model, attach );
+                    thinking = thinking.thinkingBudget( budget );
+                }
+                else
+                {
+                    ThinkingLevel.Known level = getThinkingLevel( think, model, attach );
+                    thinking = thinking.thinkingLevel( level );
+                }
 
-                if( hasimage )
-                    parts.add( Part.fromBytes( attachment.component2(), "image/jpeg" ) );
+                List< Content > content = new LinkedList<>();
+                if( history != null )
+                {
+                    for( HistoryEntry entry : history )
+                    {
+                        String historymsg = entry.message();
+                        String historyuser = entry.user();
+                        if( entry.isFromBot() )
+                            historyuser = null;
 
-                if( hasvideo )
-                    parts.add( Part.fromBytes( attachment.component2(), "video/mp4" ) );
+                        List< Part > historypart = makeParts( historyuser, historymsg, entry.attachment() );
+                        if( !historypart.isEmpty() )
+                        {
+                            if( historyuser == null )
+                                historyuser = "model";
+                            else
+                                historyuser = "user";
 
-                if( hasaudio )
-                    parts.add( Part.fromBytes( attachment.component2(), "audio/mp3" ) );
+                            content.add(
+                                    Content.builder()
+                                            .role( historyuser )
+                                            .parts( historypart )
+                                            .build()
+                            );
+                        }
+                    }
+                }
 
-                int budget = getThinkingBudget( think, model, attach );
+                content.add( Content.fromParts( parts.toArray( new Part[ 0 ] ) ) );
 
-                Content content = Content.fromParts( parts.toArray( new Part[ 0 ] ) );
-                GenerateContentConfig cfg = GenerateContentConfig.builder()
-                        .thinkingConfig( ThinkingConfig.builder().thinkingBudget( budget ) )
+                GenerateContentConfig.Builder cfg = GenerateContentConfig.builder()
+                        .thinkingConfig( thinking )
                         .candidateCount( 1 )
                         .systemInstruction( inst )
-                        .safetySettings( safety )
-                        .build();
+                        .safetySettings( safety );
+
+                if( websearch )
+                {
+                    // im not sure if this actually works
+                    Tool searchtool = Tool.builder()
+                            .googleSearch( GoogleSearch.builder().build() )
+                            .build();
+
+                    cfg.tools( searchtool );
+                }
 
                 CompletableFuture< GenerateContentResponse > future =
-                        client.async.models.generateContent( model.getCode(), content, cfg );
+                        client.async.models.generateContent( model.getCode(), content, cfg.build() );
 
                 LLMRates finalRatelimiter = ratelimiter;
                 future.exceptionally( e ->
                 {
-                    if( canretry && e.getMessage() != null && e.getMessage().contains( "overloaded" ) )
+                    if( canretry )
                     {
                         finalRatelimiter.decreaseCount( 1 );
                         list.remove( finalRatelimiter );
 
                         if( !list.isEmpty() )
                         {
+                            Utils.sleep( 20000L );
+
                             LLMRates random = list.get( ThreadLocalRandom.current().nextInt( list.size() ) );
                             queue.add( () -> internal( bot, me, message, text, instructions, attachment, random ) );
                         }
                     }
+                    else if( attachment == null )
+                        Managers.TELEGRAM.reply( bot, "Response generation failed after 2 attempts", message );
 
                     return null;
                 } ).thenAccept( response ->
                 {
-                    if( response != null && response.text() != null )
+                    if( response == null ) return;
+
+                    String send = response.text();
+                    if( send == null )
                     {
-                        Managers.SPAM.forceUpdateTime( me.user().id(), message.chat().id(), spamtype );
+                        if( attachment != null ) return;
 
-                        String send = response.text();
-                        if( Managers.CONFIG.getBool( "telegram.debug" ) )
-                        {
-                            send += "\n\n%s - %d - %d".formatted(
-                                    model.getCode(), budget, list != null ? list.size() : -1
-                            );
-                        }
-
-                        Managers.TELEGRAM.reply( bot, send, message );
+                        send = "Empty response";
                     }
+
+                    Managers.SPAM.forceUpdateTime( me.user().id(), message.chat().id(), finalSpamtype );
+
+                    if( Managers.CONFIG.getBool( "telegram.debug" ) )
+                    {
+                        send += "\n\n%s - %d - %d".formatted(
+                                model.getCode(), list != null ? list.size() : -1,
+                                history == null ? -1 : history.size()
+                        );
+                    }
+
+                    Managers.TELEGRAM.reply( bot, send, message );
                 } );
             }
         }
@@ -248,11 +418,11 @@ public class GeminiManager extends Thread
         return Client.builder()
                 .apiKey( API_KEY )
                 .vertexAI( false )
-                .httpOptions( HttpOptions.builder().apiVersion( "v1alpha" ).build() )
+                .httpOptions( HttpOptions.builder().apiVersion( "v1" ).build() )
                 .build();
     }
 
-    private boolean shouldThink( AttachmentType attachment )
+    private boolean shouldThink( @Nullable AttachmentType attachment )
     {
         String str;
         if( attachment == null )
@@ -275,7 +445,7 @@ public class GeminiManager extends Thread
         };
     }
 
-    private int getThinkingBudget( boolean shouldthink, LLM model, AttachmentType attachment )
+    private int getThinkingBudget( boolean shouldthink, LLM model, @Nullable AttachmentType attachment )
     {
         if( !shouldthink ) return 0; // dont think
 
@@ -309,5 +479,101 @@ public class GeminiManager extends Thread
         {
             return -1;
         }
+    }
+
+    private ThinkingLevel.Known getThinkingLevel( boolean shouldthink, LLM model, AttachmentType attachment )
+    {
+        if( !shouldthink )
+        {
+            // dont think
+            return model.equals( LLM.GEMINI_3_1_PRO )
+                    ? ThinkingLevel.Known.LOW
+                    : ThinkingLevel.Known.MINIMAL;
+        }
+
+        String value;
+        if( attachment == null )
+            value = textlevel;
+        else
+        {
+            value = switch( attachment )
+            {
+                case IMAGE -> imagelevel;
+                case VIDEO -> videolevel;
+                case AUDIO -> audiolevel;
+            };
+        }
+
+        ThinkingLevel.Known ret;
+
+        if( "random".equalsIgnoreCase( value ) )
+        {
+            int random = ThreadLocalRandom.current().nextInt( 4 );
+
+            ret = switch( random )
+            {
+                case 0 -> ThinkingLevel.Known.MINIMAL;
+                case 1 -> ThinkingLevel.Known.LOW;
+                case 2 -> ThinkingLevel.Known.MEDIUM;
+                default -> ThinkingLevel.Known.HIGH;
+            };
+        }
+        else
+        {
+            ret = switch( value )
+            {
+                case "minimal" -> ThinkingLevel.Known.MINIMAL;
+                case "low" -> ThinkingLevel.Known.LOW;
+                case "medium" -> ThinkingLevel.Known.MEDIUM;
+                default -> ThinkingLevel.Known.HIGH;
+            };
+        }
+
+        // gemini 3.1 pro doesnt support minimal thinking
+        if( ret == ThinkingLevel.Known.MINIMAL && model.equals( LLM.GEMINI_3_1_PRO ) )
+            ret = ThinkingLevel.Known.LOW;
+
+        // gemma 4 only supports minimal and high thinking levels
+        if( model.equals( LLM.GEMMA_4_26B ) || model.equals( LLM.GEMMA_4_31B ) )
+        {
+            if( ret == ThinkingLevel.Known.LOW )
+                ret = ThinkingLevel.Known.MINIMAL;
+            else if( ret == ThinkingLevel.Known.MEDIUM )
+                ret = ThinkingLevel.Known.HIGH;
+        }
+
+        return ret;
+    }
+
+    private boolean shouldSearchWeb( @Nullable AttachmentType attachment )
+    {
+        if( attachment == null ) return textsearch;
+
+        return switch( attachment )
+        {
+            case IMAGE -> imagesearch;
+            case VIDEO -> videosearch;
+            case AUDIO -> audiosearch;
+        };
+    }
+
+    private List< Part > makeParts( String user, String text, @Nullable Attachment attachment )
+    {
+        List< Part > parts = new ArrayList<>();
+
+        if( text == null )
+            text = "";
+
+        // user being null means that this message is coming from the bot
+        if( user != null )
+            text = "[%s]: %s".formatted( user, text );
+
+        if( !text.isEmpty() )
+            parts.add( Part.fromText( text ) );
+
+        if( attachment != null )
+            parts.add( Part.fromBytes( attachment.bytes(), attachment.mimetype() ) );
+
+        return parts;
     }
 }

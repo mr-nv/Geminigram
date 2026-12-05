@@ -63,7 +63,7 @@ public class LLMManager
         {
             // check if an instance of LLMRates already exists
             if( ratelimits.stream().noneMatch( e ->
-                    e.getModel().ordinal() == model.ordinal() ) )
+                    e.getModel().equals( model ) ) )
             {
                 ratelimits.add( new LLMRates( model ) );
             }
@@ -108,10 +108,24 @@ public class LLMManager
 
     private LLMRates getRates( String model )
     {
-        return ratelimits.stream().filter( e ->
+        LLMRates ret = ratelimits.stream().filter( e ->
                 e.getModel().getCode().equals( model ) )
                 .findFirst()
                 .orElse( null );
+
+        if( ret == null && model.startsWith( "open:" ) )
+        {
+            // if its an OpenRouter model, create an instance of LLMRates dynamically
+            // it will be saved in the usage json, but it will also be discarded when loading that file
+            // assume that they cant think for shit
+            LLM llm = new LLM( model, 100000, 100000, false, 0 );
+            ret = new LLMRates( llm );
+            ratelimits.add( ret );
+
+            return ret;
+        }
+
+        return ret;
     }
 
     public String toJson()

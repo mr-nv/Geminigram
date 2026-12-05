@@ -13,7 +13,6 @@ import me.mrnv.geminigram.util.Utils;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.util.Arrays;
 import java.util.Objects;
 
 public class ConfigManager
@@ -63,7 +62,7 @@ public class ConfigManager
         try
         {
             String geminikey = getString( "gemini.apiKey" );
-            if( geminikey.length() < 10 )
+            if( !geminikey.isEmpty() && geminikey.length() < 10 )
                 throw new IllegalStateException( "Invalid Gemini API key provided" );
 
             YamlMapping telegram = yaml.yamlMapping( "telegram" );
@@ -75,58 +74,30 @@ public class ConfigManager
                 String key = entry.string( "apiKey" );
                 String[] ask = sequenceAsArray( entry, "commandAsk" );
                 String[] instructions = sequenceAsArray( entry, "commandInstructions" );
+                String[] chance = sequenceAsArray( entry, "commandChance" );
 
                 if( key.isEmpty() )
                     throw new IllegalStateException( "Invalid Telegram bot API key provided" );
 
-                // this sucks
-                for( String command : ask )
-                {
-                    if( command.length() <= 1 )
-                        throw new IllegalStateException( "Invalid ask command provided: [%s]".formatted( command ) );
-
-                    for( TelegramBotEntry botentry : Managers.TELEGRAM.getStartList() )
-                    {
-                        if( Arrays.asList( botentry.instructionCommands() ).contains( command ) )
-                            throw new IllegalStateException( "You can't have ask commands be the same as instruction commands" );
-                    }
-                }
-
-                for( String command : instructions )
-                {
-                    if( command.length() <= 1 )
-                        throw new IllegalStateException( "Invalid instruction command provided: [%s]".formatted( command ) );
-
-                    for( TelegramBotEntry botentry : Managers.TELEGRAM.getStartList() )
-                    {
-                        if( Arrays.asList( botentry.askCommands() ).contains( command ) )
-                            throw new IllegalStateException( "You can't have instruction commands be the same as ask commands" );
-                    }
-                }
-
-                Managers.TELEGRAM.addBot( new TelegramBotEntry( key, ask, instructions ) );
+                Managers.TELEGRAM.addBot( new TelegramBotEntry( key, ask, instructions, chance ) );
             }
 
+            String[] audiomodels = getArray( "gemini.audio.models" );
             String[] imagemodels = getArray( "gemini.images.models" );
+            String[] videomodels = getArray( "gemini.videos.models" );
             String[] textmodels = getArray( "gemini.text.models" );
 
+            for( String model : audiomodels )
+                validateModel( model, "audio" );
+
             for( String model : imagemodels )
-            {
-                if( Arrays.stream( LLM.values() ).noneMatch( m ->
-                        m.getCode().equals( model ) ) )
-                {
-                    throw new IllegalStateException( "Unknown LLM specified in images: " + model );
-                }
-            }
+                validateModel( model, "images" );
+
+            for( String model : videomodels )
+                validateModel( model, "videos" );
 
             for( String model : textmodels )
-            {
-                if( Arrays.stream( LLM.values() ).noneMatch( m ->
-                        m.getCode().equals( model ) ) )
-                {
-                    throw new IllegalStateException( "Unknown LLM specified in text: " + model );
-                }
-            }
+                validateModel( model, "text" );
         }
         catch( Throwable e )
         {
@@ -206,5 +177,21 @@ public class ConfigManager
         }
 
         return ret;
+    }
+
+    private static void validateModel( String model, String where )
+    {
+        if( model.startsWith( "open:" ) ) return;
+
+        try
+        {
+            LLM.valueOf( model );
+        }
+        catch( Throwable ignored )
+        {
+            throw new IllegalStateException( "Unknown Google LLM specified in %s: %s".formatted(
+                    where, model
+            ) );
+        }
     }
 }

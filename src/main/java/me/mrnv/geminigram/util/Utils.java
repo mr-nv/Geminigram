@@ -32,7 +32,7 @@ public class Utils
                 current = new StringBuilder( word ).append( " " );
 
                 // if we already got 2 full chunks that we can send, return them
-                // had a case where Gemini responded with 50000+ characters...
+                // prevents bots from spamming chats when Gemini responds with 50000+ characters etc
                 if( ret.size() == 2 )
                     return ret;
             }
